@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Shop QuickBuy
 // @namespace    snkrsxlove.shop.quickbuy
-// @version      3.31.2
+// @version      3.32.0
 // @description  Otto, MediaMarkt, Saturn, Microsoft, PlayStation, Amazon, FNAC Pro, Alternate, Cyberport, NBB, Galaxus, Proshop, Euronics, expert, Müller, Smyths, Kaufland, Lidl, GameStop, Zalando, Nike, Snipes, Solebox & Shopify – überwacht Artikel, lädt bei "ausverkauft" neu, legt bei Verfügbarkeit in den Warenkorb, geht zur Kasse und startet bei OOS im Warenkorb/an der Kasse neu.
 // @match        https://www.otto.de/*
 // @match        https://www.mediamarkt.de/*
@@ -117,8 +117,22 @@
       // Lagerstatus im Hintergrund (live geprüft 24.11.2026): ausverkauft = „leider ausverkauft“, Button disabled, AvailabilityMin 0.0;
       // lieferbar = JSON-LD InStock bzw. AvailabilityMin > 0. Unklar → Seite neu laden.
       bgCheck: true,
-      bgParse: (html) => {
+      // Marktplatz (live geprüft 30.11.2026): Das Hauptangebot kann von einem Fremdhändler kommen („Verkäufer: JR-Commerce“,
+      // Xbox Series S für 772,45 €), dazu „3 weitere Angebote ab 789,00 €“. OTTO selbst = kein Fremd-Verkäufer angegeben.
+      sellerOf: () => {
+        const el = [...document.querySelectorAll('span,div,p,a,dd,li')].find((e) => e.textContent.length < 80 && /^\s*verkäufer:\s*\S/i.test(e.textContent));
+        if (el) return norm(el.textContent.replace(/^\s*verkäufer:\s*/i, '')).slice(0, 40);
+        const m = pageText().match(/verkäufer:\s*(\S+)/i); return m ? m[1] : null;
+      },
+      ownSeller: /^otto\b/i,
+      bgParse: (html, get = (k) => S.get(k)) => {
         if (/leider\s+ausverkauft/i.test(html) || /<oc-button-v1[^>]*\bdisabled\b[^>]*>\s*In den Warenkorb/i.test(html)) return 'out';
+        if (get('onlyOwn')) {
+          const js = html.match(/\\?"seller\\?"\s*:\s*\{[^}]{0,300}?\\?"name\\?"\s*:\s*\\?"([^"\\]{2,60})/);
+          const tx = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').match(/Verkäufer:\s*([^\s<]{2,30}(?:[ -][^\s<]{1,20}){0,2})/i);
+          const seller = (js && js[1]) || (tx && tx[1]) || '';
+          if (seller && !/^otto\b/i.test(seller.trim())) return 'out';   // Fremdhändler im Hauptangebot → nicht kaufen
+        }
         const am = html.match(/product_AvailabilityMin\\?"\s*:\s*\\?"([\d.]+)/);
         if (am) return parseFloat(am[1]) > 0 ? 'in' : 'out';
         return null;
