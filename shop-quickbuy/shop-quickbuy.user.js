@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Shop QuickBuy
 // @namespace    snkrsxlove.shop.quickbuy
-// @version      3.32.0
+// @version      3.33.0
 // @description  Otto, MediaMarkt, Saturn, Microsoft, PlayStation, Amazon, FNAC Pro, Alternate, Cyberport, NBB, Galaxus, Proshop, Euronics, expert, Müller, Smyths, Kaufland, Lidl, GameStop, Zalando, Nike, Snipes, Solebox & Shopify – überwacht Artikel, lädt bei "ausverkauft" neu, legt bei Verfügbarkeit in den Warenkorb, geht zur Kasse und startet bei OOS im Warenkorb/an der Kasse neu.
 // @match        https://www.otto.de/*
 // @match        https://www.mediamarkt.de/*
@@ -82,6 +82,13 @@
   'use strict';
 
   function stripUrl(u) { return (u || '').split('#')[0].split('?')[0]; }
+  // Günstigstes Angebot des Shops selbst aus der Angebotsliste („weitere Angebote“) → URL der Produktseite mit diesem Angebot
+  function ownOfferOf(sh, offersHtml, productUrl) {
+    if (!sh || !sh.offersParse) return null;
+    let offs = []; try { offs = sh.offersParse(offersHtml); } catch (e) {}
+    const own = offs.filter((o) => o.variation && sh.ownSeller.test(o.seller)).sort((a, b) => (a.price || 9e9) - (b.price || 9e9))[0];
+    return own ? { url: stripUrl(productUrl) + '?variationId=' + encodeURIComponent(own.variation), price: own.price, n: offs.length } : null;
+  }
 
   /* ================================================================== *
    *  SHOP-KONFIGURATION – hier werden weitere Shops ergänzt
@@ -125,6 +132,19 @@
         const m = pageText().match(/verkäufer:\s*(\S+)/i); return m ? m[1] : null;
       },
       ownSeller: /^otto\b/i,
+      // „X weitere Angebote ab …“ (live geprüft 30.11.2026): Liste kommt aus /dcs/offers-page-frame/<Produkt>?variationId=…,
+      // je Angebot eine Zeile .js_of_offers-row mit Verkäufer, Preis und eigener variationId. Die Produktseite mit
+      // ?variationId=<Angebot> zeigt genau dieses Angebot als Hauptangebot → normaler Kaufablauf.
+      offersUrl: (html) => { const m = String(html || '').match(/data-offers-base-url="([^"]+)"/); return m && /weitere\s+Angebote/i.test(html) ? 'https://www.otto.de' + m[1].replace(/&amp;/g, '&') : ''; },
+      offersParse: (html) => {
+        const d = new DOMParser().parseFromString(String(html || ''), 'text/html');
+        const eur = (t) => { const m = String(t || '').match(/(\d{1,3}(?:\.\d{3})*,\d{2})/); return m ? parseFloat(m[1].replace(/\./g, '').replace(',', '.')) : 0; };
+        return [...d.querySelectorAll('.js_of_offers-row')].map((r) => ({
+          seller: norm((r.querySelector('.of_offers-seller__retailer-name') || {}).textContent || ''),
+          price: eur((r.querySelector('.of_offers-price__price') || {}).textContent),
+          variation: ((r.querySelector('[data-variation-id]') || { getAttribute: () => '' }).getAttribute('data-variation-id')) || '',
+        }));
+      },
       bgParse: (html, get = (k) => S.get(k)) => {
         if (/leider\s+ausverkauft/i.test(html) || /<oc-button-v1[^>]*\bdisabled\b[^>]*>\s*In den Warenkorb/i.test(html)) return 'out';
         if (get('onlyOwn')) {
@@ -1601,7 +1621,23 @@
 
     if (SHOP.sellerOf && S.get('onlyOwn')) {
       const seller = SHOP.sellerOf();
-      if (seller && !SHOP.ownSeller.test(seller)) return scheduleReload(`Marktplatz-Händler „${seller}“ – übersprungen`);
+      if (seller && !SHOP.ownSeller.test(seller)) {
+        // OTTO: eigenes Angebot unter „weitere Angebote“? → Produktseite mit genau diesem Angebot öffnen
+        if (SHOP.offersParse) {
+          try {
+            const el = document.querySelector('[data-offers-base-url]');
+            if (el) {
+              const oh = await (await fetch(el.getAttribute('data-offers-base-url'), { credentials: 'include' })).text();
+              const own = ownOfferOf(SHOP, oh, location.href);
+              if (own && !location.href.includes(own.url.split('?')[1])) {
+                log(`Hauptangebot von „${seller}“ – ${SHOP.name}-Angebot unter „weitere Angebote“${own.price ? ` (${fmtEur(own.price)} €)` : ''} → wechsle dorthin`, 'ok');
+                location.href = own.url; return;
+              }
+            }
+          } catch (e) {}
+        }
+        return scheduleReload(`Marktplatz-Händler „${seller}“ – übersprungen`);
+      }
       if (!seller && SHOP.sellerRequired) return scheduleReload('Verkäufer nicht erkennbar – sicherheitshalber übersprungen');
     }
 
@@ -3308,6 +3344,19 @@
       return { st: 'err', why: 'Weiterleitung', to: SHOPS[id].productUrl && SHOPS[id].productUrl.test(to) ? to : '' };
     }
     let v = null; try { v = parseStock(SHOPS[id], html, (k) => gv(id, k)); } catch (e) {}
+    // Hauptangebot von einem Fremdhändler, das Shop-eigene Angebot steckt aber unter „weitere Angebote“ (OTTO, live 30.11.)
+    if (v === 'out' && SHOPS[id].offersUrl && gv(id, 'onlyOwn', true)) {
+      const ou = SHOPS[id].offersUrl(html);
+      if (ou) {
+        const or = await gmFetch(ou, anon);
+        const own = or && or.status === 200 ? ownOfferOf(SHOPS[id], String(or.responseText || ''), url) : null;
+        if (own) {
+          const ar = await gmFetch(own.url, anon); const ah = ar && ar.status === 200 ? String(ar.responseText || '') : '';
+          let v2 = null; try { v2 = ah ? parseStock(SHOPS[id], ah, (k) => gv(id, k)) : null; } catch (e) {}
+          if (v2 === 'in') return { st: 'in', html: ah, alt: own.url };
+        }
+      }
+    }
     if (v) catLearn(id, url, html);
     return v ? { st: v, html } : { st: 'err', why: 'Lagerstatus nicht lesbar' };
   }
@@ -3319,7 +3368,8 @@
     pushLog(id, msg, type);
     // Treffer-Tab in den Vordergrund: Im Hintergrund baut z. B. der MediaMarkt/Saturn-Warenkorb seine Seite nicht fertig
     // (live 26.11.: „Warenkorb lädt nicht“) → Kauf scheitert. Darum standardmäßig aktiver Tab.
-    const tu = SHOPS[id].noCache ? bust(it.url) : it.url;       // MediaMarkt/Saturn: frische Seite statt Cloudflare-Cache
+    const ah = gv(id, 'altHit', null); const base = ah && ah.i === i && Date.now() - ah.at < 120000 ? ah.url : it.url;   // OTTO: Angebot aus „weitere Angebote“
+    const tu = SHOPS[id].noCache ? bust(base) : base;       // MediaMarkt/Saturn: frische Seite statt Cloudflare-Cache
     if (focus && G.get('hitFocus', true)) { openTab(tu, true); return; }
     const open = () => { if (!ownerFresh(id)) openTab(tu); };
     if (Date.now() - (gv(id, 'parkBeat', 0) || 0) < 6000) later(1500, open); else open();
@@ -3405,7 +3455,8 @@
           pushLog(id, `${tag} Abruf meldet verfügbar, Shop-Seite zuletzt ${fh.n}× nicht kaufbar → nächste Kontrolle später`, 'oos'); return;
         } }
       noteRestock(id, it.url, bp, null, false);
-      return centralHit(id, i, `${tag} Prüf-Zentrum: verfügbar! → Shop-Tab legt in den Warenkorb`, 'ok');
+      sv(id, 'altHit', r.alt ? { i, url: r.alt, at: Date.now() } : null);
+      return centralHit(id, i, `${tag} Prüf-Zentrum: verfügbar!${r.alt ? ` (${SHOPS[id].name}-Angebot unter „weitere Angebote“)` : ''} → Shop-Tab legt in den Warenkorb`, 'ok');
     }
     // HTTP 429 = „zu viele Anfragen“: kein Tab öffnen, sondern Pause (gilt für MediaMarkt+Saturn gemeinsam) + Captcha-Bremse
     if (r.st === 'block' && /429/.test(r.why || '')) {
