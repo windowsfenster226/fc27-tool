@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Shop QuickBuy
 // @namespace    snkrsxlove.shop.quickbuy
-// @version      3.34.0
+// @version      3.35.0
 // @description  Otto, MediaMarkt, Saturn, Microsoft, PlayStation, Amazon, FNAC Pro, Alternate, Cyberport, NBB, Galaxus, Proshop, Euronics, expert, Müller, Smyths, Kaufland, Lidl, GameStop, Zalando, Nike, Snipes, Solebox & Shopify – überwacht Artikel, lädt bei "ausverkauft" neu, legt bei Verfügbarkeit in den Warenkorb, geht zur Kasse und startet bei OOS im Warenkorb/an der Kasse neu.
 // @match        https://www.otto.de/*
 // @match        https://www.mediamarkt.de/*
@@ -248,6 +248,7 @@
       payConfirmSelector: '[data-test="start-select-payment"]',   // Zahlungsfenster auf der Übersicht: „Zahlungsmethode auswählen“
       // Live gemessen: Übersicht direkt aufrufen ~2,5 s statt Warenkorb → Versand → Übersicht (~6–10 s inkl. Wartezeiten)
       directSummary: () => `${location.origin}/de/checkout/summary`,
+      directCheckout: () => `${location.origin}/de/checkout/summary`,   // direkt nach dem Hinzufügen, ohne Warenkorb-Seite
       // Übersicht (gesehen): Button aria-label "Bezahlmethode ändern" – daneben steht die gewählte Zahlungsart
       summaryPay: {
         change: () => deepAll().find((e) => e.tagName === 'BUTTON' && /bezahlmethode\s+ändern/i.test(e.getAttribute('aria-label') || '') && visible(e)),
@@ -387,6 +388,8 @@
     cartCount: () => { const e = document.querySelector('#nav-cart-count'); const n = e && parseInt(e.innerText, 10); return Number.isFinite(n) ? n : null; },
     basketUrl: 'https://www.amazon.de/gp/cart/view.html',
     basketRedirect: (p) => /\/cart\/smart-wagon|\/cart\/add-to-cart|\/gp\/huc\//i.test(p),   // Zwischenseite nach dem Hinzufügen
+    // direkt nach dem Hinzufügen zur Kasse (gleiche Adresse wie „Zur Kasse“ im Warenkorb, NICHT „Jetzt kaufen“)
+    directCheckout: () => 'https://www.amazon.de/checkout/entry/cart?proceedToRetailCheckout=Proceed+to+checkout',
     isBasket: (p) => /^\/gp\/cart\/view|^\/cart\/?$|\/cart\/smart-wagon|\/gp\/huc\//i.test(p),
     isCheckout: (p) => /^\/checkout\/|\/gp\/buy\//i.test(p),
     cartReady: () => !!document.querySelector('#sc-active-cart'),
@@ -1774,6 +1777,14 @@
       const d = findClickable(SHOP.dismiss);
       if (d) { clickEl(d); log('Zusatzangebot abgelehnt'); await sleep(800); }
     }
+    // Direkt zur Kasse, ohne die Warenkorb-Seite (Wunsch 30.11.: andere Artikel im Warenkorb werden in Kauf genommen).
+    // Leitet der Shop zurück zum Warenkorb oder auf eine fremde Seite, läuft der normale Weg über den Warenkorb weiter.
+    if (SHOP.directCheckout && G.get('directCo', true) && !S.get('skipDirect') && !SHOP.stopAfterAdd && !SHOP.psFlow) {
+      setInCart(true);
+      S.set('stage', 'checkout'); S.set('payOk', false); S.set('directAt', Date.now()); tMark('zur Kasse');
+      log('Im Warenkorb → direkt zur Kasse (Warenkorb-Seite übersprungen)', 'buy');
+      location.href = SHOP.directCheckout(); return;
+    }
     if (SHOP.psFlow) {
       S.set('stage', 'ps-cart'); S.set('psSince', Date.now());
       log('Im Einkaufswagen – suche „Weiter zur Kasse“ …', 'buy');
@@ -2650,6 +2661,11 @@
     if (SHOP.isBasket(path)) {
       if (stage === 'checkout') { log(`Shop hat von der Kasse zurück zum Warenkorb geleitet (${path})`, 'warn'); S.set('skipDirect', true); }
       return runBasket();
+    }
+    // Direktsprung zur Kasse ist auf einer fremden Seite gelandet → normaler Weg über den Warenkorb
+    if (stage === 'checkout' && !SHOP.isCheckout(path) && Date.now() - (S.get('directAt') || 0) < 30000) {
+      log(`Direktsprung zur Kasse landete auf ${path} → über den Warenkorb`, 'warn');
+      S.set('skipDirect', true); S.set('directAt', 0); location.href = SHOP.basketUrl; return;
     }
     if (SHOP.isCheckout(path) || stage === 'checkout') return runCheckout();
     // Nach dem Sony-Login auf einer anderen Seite gelandet → zurück zum Produkt
