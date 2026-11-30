@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Shop QuickBuy
 // @namespace    snkrsxlove.shop.quickbuy
-// @version      3.33.2
+// @version      3.34.0
 // @description  Otto, MediaMarkt, Saturn, Microsoft, PlayStation, Amazon, FNAC Pro, Alternate, Cyberport, NBB, Galaxus, Proshop, Euronics, expert, Müller, Smyths, Kaufland, Lidl, GameStop, Zalando, Nike, Snipes, Solebox & Shopify – überwacht Artikel, lädt bei "ausverkauft" neu, legt bei Verfügbarkeit in den Warenkorb, geht zur Kasse und startet bei OOS im Warenkorb/an der Kasse neu.
 // @match        https://www.otto.de/*
 // @match        https://www.mediamarkt.de/*
@@ -98,9 +98,9 @@
     otto: {
       name: 'OTTO',
       declineWarranty: true,   // Garantie-Angebot nach "In den Warenkorb" ablehnen (live 30.11.: Ebene „Mehr Sicherheit für dich“ → „Ohne fortfahren“)
-      basketNow: true,
+      basketNow: true,         // nach „Dein Artikel wurde hinzugefügt!“ sofort zum Warenkorb (Otto wechselt die Seite nicht selbst)
       // schneller Weg zur Garantie-Ebene: direkt den Knopf „Ohne fortfahren“ suchen statt die ganze Seite zu durchsuchen
-      warrantySkip: () => [...document.querySelectorAll('oc-button-v1, button')].find((b) => /^ohne\s+(garantie\s+)?fortfahren$/i.test((b.textContent || '').trim()) && b.getClientRects().length),         // nach „Dein Artikel wurde hinzugefügt!“ sofort zum Warenkorb (Otto wechselt die Seite nicht selbst)
+      warrantyFast: { tags: 'oc-button-v1, button', text: /^ohne\s+(garantie\s+)?fortfahren$/i },
       cartUncheck: /garantie|versicherung|schutz|absicherung|service|aufbau|montage|einrichtung/i,
       defaultPay: 'prepay',
       host: /(^|\.)otto\.de$/,
@@ -268,6 +268,7 @@
       dismiss: [/^nein,?\s+danke$/i, /ohne\s+(versicherung|schutz|garantie)/i, /^weiter\s+ohne/i],
       // Fenster "Sichere dein Gerät ab" (gesehen): immer "Ich verzichte auf den zusätzlichen Schutz" → "Weiter"
       declineWarranty: true,
+      warrantyFast: { tags: 'label, button, span, p', text: /^ich\s+verzichte/i, next: /^(weiter|fortfahren|übernehmen)$/i },
       // Im Warenkorb nie bezahlte Zusatzleistungen angehakt lassen
       cartUncheck: /plusgarantie|geräteschutz|garantie|versicherung|ersteinrichtung|einrichtung|aufbau|hausbesuch|service/i,
     },
@@ -382,6 +383,7 @@
     failText: /ein\s+problem\s+ist\s+aufgetreten|nicht\s+mehr\s+über\s+den\s+von\s+(dir|ihnen)\s+gewählten\s+anbieter\s+erhältlich|there\s+was\s+a\s+problem|no\s+longer\s+available\s+from\s+the\s+seller|un\s+problème\s+est\s+survenu|n['’]est\s+plus\s+disponible\s+auprès\s+du\s+vendeur/i,
     ownSeller: /^amazon(?!\s*(?:seconde|retourenkauf|warehouse|resale|renewed))/i,   // gebrauchte Amazon-Ware zählt nicht
     declineWarranty: true,    // „Schutzplan hinzufügen?“ → „Nein, danke“
+    warrantyFast: { sel: ['#attachSiNoCoverage', '#siNoCoverage-announce', '#attachSiNoCoverage-announce'], tags: 'button, span.a-button-text, input[type="submit"]', text: /^nein,?\s+danke$/i },
     cartCount: () => { const e = document.querySelector('#nav-cart-count'); const n = e && parseInt(e.innerText, 10); return Number.isFinite(n) ? n : null; },
     basketUrl: 'https://www.amazon.de/gp/cart/view.html',
     basketRedirect: (p) => /\/cart\/smart-wagon|\/cart\/add-to-cart|\/gp\/huc\//i.test(p),   // Zwischenseite nach dem Hinzufügen
@@ -1524,10 +1526,31 @@
     return n;
   }
   async function declineWarranty(doneFn) {
-    if (SHOP.warrantySkip) {
-      const b = await waitFor(() => SHOP.warrantySkip() || (doneFn && doneFn() ? 'none' : null), 6000, 80);
-      if (b && b !== 'none') { clickEl(b); log('Garantie abgelehnt („Ohne fortfahren“)', 'info'); return true; }
-      return false;
+    // Schneller Weg (OTTO, MediaMarkt/Saturn, Amazon): gezielt nach dem Ablehnen-Knopf suchen, alle 80 ms,
+    // statt die ganze Seite zu durchsuchen. Findet er nichts, übernimmt danach die allgemeine Suche (dismiss).
+    const wf = SHOP.warrantyFast;
+    if (wf) {
+      let doneAt = 0;
+      const find = () => {
+        for (const sel of wf.sel || []) { const e = document.querySelector(sel); if (e && e.getClientRects().length) return e; }
+        return [...document.querySelectorAll(wf.tags)].find((e) => !e.closest('#qb-panel') && e.getClientRects().length && wf.text.test(norm(e.textContent || e.value || '')));
+      };
+      const e = await waitFor(() => {
+        const f = find(); if (f) return f;
+        if (doneFn && doneFn()) { if (!doneAt) doneAt = Date.now(); else if (Date.now() - doneAt > 1500) return 'none'; }
+        return null;
+      }, 3500, 80);
+      if (e === 'none') return false;
+      if (e) {
+      clickEl(e.closest('label') || e);
+      if (wf.next) {
+        const n = await waitFor(() => [...document.querySelectorAll('button')].find((b) => !b.closest('#qb-panel') && wf.next.test(norm(b.textContent)) && b.getClientRects().length && !isDisabled(b)), 1500, 60);
+        if (n) clickEl(n);
+      }
+      log(`Garantie abgelehnt („${norm(e.textContent || e.value || '').slice(0, 45)}“)`, 'info');
+      return true;
+      }
+      // nichts gefunden → allgemeine Suche unten als Rückfall
     }
     const BAD = /mit\s+garantie|plusgarantie|\+\s*\d|\d+,\d{2}\s*€|hinzufügen/i;
     let doneAt = 0;
@@ -1718,7 +1741,7 @@
       const c = cartCountAny();
       return (countBefore !== null && c !== null && c > countBefore) || ADDED_RE.test(document.body.innerText || '');
     };
-    await sleep(SHOP.warrantySkip ? 100 : SHOP.declineWarranty ? 700 : 1500);
+    await sleep(SHOP.warrantyFast ? 100 : SHOP.declineWarranty ? 700 : 1500);
     if (SHOP.declineWarranty) await declineWarranty(addConfirmed);
     // Warten, bis der Shop das Hinzufügen bestätigt (Zähler steigt oder Meldung) – sonst ist der Warenkorb evtl. noch leer
     if (!SHOP.psFlow) {
@@ -1727,7 +1750,7 @@
         if (countBefore !== null && c !== null && c > countBefore) return `Zähler ${countBefore} → ${c}`;
         if (ADDED_RE.test(document.body.innerText || '')) return 'Bestätigung angezeigt';
         return null;
-      }, 10000, SHOP.basketNow ? 100 : 300);
+      }, 10000, SHOP.basketNow ? 100 : 150);
       let ok2 = ok;
       // MediaMarkt/Saturn (live gesehen): solange die Seite noch nachlädt, verpufft der Klick → einmal erneut klicken.
       // Eine doppelte Menge wird im Warenkorb automatisch auf 1 korrigiert.
