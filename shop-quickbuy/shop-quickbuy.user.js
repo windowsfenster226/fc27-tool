@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Shop QuickBuy
 // @namespace    snkrsxlove.shop.quickbuy
-// @version      3.33.0
+// @version      3.33.1
 // @description  Otto, MediaMarkt, Saturn, Microsoft, PlayStation, Amazon, FNAC Pro, Alternate, Cyberport, NBB, Galaxus, Proshop, Euronics, expert, Müller, Smyths, Kaufland, Lidl, GameStop, Zalando, Nike, Snipes, Solebox & Shopify – überwacht Artikel, lädt bei "ausverkauft" neu, legt bei Verfügbarkeit in den Warenkorb, geht zur Kasse und startet bei OOS im Warenkorb/an der Kasse neu.
 // @match        https://www.otto.de/*
 // @match        https://www.mediamarkt.de/*
@@ -97,7 +97,8 @@
   const SHOPS = {
     otto: {
       name: 'OTTO',
-      declineWarranty: true,   // Garantie-Angebot nach "In den Warenkorb" ablehnen
+      declineWarranty: true,   // Garantie-Angebot nach "In den Warenkorb" ablehnen (live 30.11.: Ebene „Mehr Sicherheit für dich“ → „Ohne fortfahren“)
+      basketNow: true,         // nach „Dein Artikel wurde hinzugefügt!“ sofort zum Warenkorb (Otto wechselt die Seite nicht selbst)
       cartUncheck: /garantie|versicherung|schutz|absicherung|service|aufbau|montage|einrichtung/i,
       defaultPay: 'prepay',
       host: /(^|\.)otto\.de$/,
@@ -126,10 +127,12 @@
       bgCheck: true,
       // Marktplatz (live geprüft 30.11.2026): Das Hauptangebot kann von einem Fremdhändler kommen („Verkäufer: JR-Commerce“,
       // Xbox Series S für 772,45 €), dazu „3 weitere Angebote ab 789,00 €“. OTTO selbst = kein Fremd-Verkäufer angegeben.
+      // Verkäufer im Kaufkasten (live 30.11.): .retailer__info – OTTO selbst = nur Logo <oc-logo-v1 logo="otto">, Fremdhändler = Name als Link.
+      // (Achtung: „Verkäufer: OTTO“ steht auch in jeder Kundenbewertung – darum nur den Kaufkasten lesen.)
       sellerOf: () => {
-        const el = [...document.querySelectorAll('span,div,p,a,dd,li')].find((e) => e.textContent.length < 80 && /^\s*verkäufer:\s*\S/i.test(e.textContent));
-        if (el) return norm(el.textContent.replace(/^\s*verkäufer:\s*/i, '')).slice(0, 40);
-        const m = pageText().match(/verkäufer:\s*(\S+)/i); return m ? m[1] : null;
+        const r = document.querySelector('.retailer__info'); if (!r) return null;
+        if (r.querySelector('oc-logo-v1[logo="otto"]')) return 'OTTO';
+        return norm(r.textContent.replace(/verkäufer:/i, '')).slice(0, 40) || null;
       },
       ownSeller: /^otto\b/i,
       // „X weitere Angebote ab …“ (live geprüft 30.11.2026): Liste kommt aus /dcs/offers-page-frame/<Produkt>?variationId=…,
@@ -140,7 +143,7 @@
         const d = new DOMParser().parseFromString(String(html || ''), 'text/html');
         const eur = (t) => { const m = String(t || '').match(/(\d{1,3}(?:\.\d{3})*,\d{2})/); return m ? parseFloat(m[1].replace(/\./g, '').replace(',', '.')) : 0; };
         return [...d.querySelectorAll('.js_of_offers-row')].map((r) => ({
-          seller: norm((r.querySelector('.of_offers-seller__retailer-name') || {}).textContent || ''),
+          seller: r.querySelector('oc-logo-v1[logo="otto"]') ? 'OTTO' : norm((r.querySelector('.of_offers-seller__retailer-name') || {}).textContent || ''),
           price: eur((r.querySelector('.of_offers-price__price') || {}).textContent),
           variation: ((r.querySelector('[data-variation-id]') || { getAttribute: () => '' }).getAttribute('data-variation-id')) || '',
         }));
@@ -148,10 +151,11 @@
       bgParse: (html, get = (k) => S.get(k)) => {
         if (/leider\s+ausverkauft/i.test(html) || /<oc-button-v1[^>]*\bdisabled\b[^>]*>\s*In den Warenkorb/i.test(html)) return 'out';
         if (get('onlyOwn')) {
-          const js = html.match(/\\?"seller\\?"\s*:\s*\{[^}]{0,300}?\\?"name\\?"\s*:\s*\\?"([^"\\]{2,60})/);
-          const tx = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').match(/Verkäufer:\s*([^\s<]{2,30}(?:[ -][^\s<]{1,20}){0,2})/i);
-          const seller = (js && js[1]) || (tx && tx[1]) || '';
-          if (seller && !/^otto\b/i.test(seller.trim())) return 'out';   // Fremdhändler im Hauptangebot → nicht kaufen
+          const ri = html.match(/class="retailer__info[^"]*"[\s\S]{0,1500}?<\/oc-interactive-overlay-v2>/);
+          if (ri && !/logo="otto"/.test(ri[0])) {
+            const name = ri[0].replace(/^[^>]*>/, '').replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]+>/g, ' ').replace(/verkäufer:/i, '').replace(/\s+/g, ' ').trim();
+            if (name && !/^otto\b/i.test(name)) return 'out';   // Fremdhändler im Hauptangebot → nicht kaufen
+          }
         }
         const am = html.match(/product_AvailabilityMin\\?"\s*:\s*\\?"([\d.]+)/);
         if (am) return parseFloat(am[1]) > 0 ? 'in' : 'out';
@@ -1501,7 +1505,7 @@
   }
 
   /* ---------- Geräteschutz / Garantie-Angebote immer ablehnen ---------- */
-  const DECLINE_RE = /ich\s+verzichte|kein(en)?\s+(zusätzlichen\s+)?schutz|ohne\s+(zusätzlichen\s+)?(schutz|garantie|versicherung)|nein,?\s+danke|^no,?\s+thanks?$|^non,?\s+merci$/i;
+  const DECLINE_RE = /^ohne\s+(garantie\s+)?fortfahren$|ich\s+verzichte|kein(en)?\s+(zusätzlichen\s+)?schutz|ohne\s+(zusätzlichen\s+)?(schutz|garantie|versicherung)|nein,?\s+danke|^no,?\s+thanks?$|^non,?\s+merci$/i;
   // Angehakte Garantie-/Service-Kästchen auf der aktuellen Seite abwählen
   async function uncheckAddons(where) {
     if (!SHOP.cartUncheck) return 0;
@@ -1556,7 +1560,7 @@
     }
     return null;
   }
-  const ADDED_RE = /(wurde|wurden|ist)\s+(erfolgreich\s+)?(in\s+den|zum|dem)\s+(warenkorb|einkaufswagen)|zum\s+(warenkorb|einkaufswagen)\s+hinzugefügt|in\s+den\s+warenkorb\s+gelegt|artikel\s+hinzugefügt|added\s+to\s+(cart|basket)|ajouté\s+au\s+panier|c['’]est\s+dans\s+votre\s+panier/i;
+  const ADDED_RE = /artikel\s+wurde\s+hinzugefügt|(wurde|wurden|ist)\s+(erfolgreich\s+)?(in\s+den|zum|dem)\s+(warenkorb|einkaufswagen)|zum\s+(warenkorb|einkaufswagen)\s+hinzugefügt|in\s+den\s+warenkorb\s+gelegt|artikel\s+hinzugefügt|added\s+to\s+(cart|basket)|ajouté\s+au\s+panier|c['’]est\s+dans\s+votre\s+panier/i;
 
   async function runProduct() {
     if (SHOP.shopify) return runShopify();
@@ -1763,6 +1767,7 @@
       return stop('Im Einkaufswagen – bitte jetzt selbst zur Kasse gehen');
     }
 
+    if (SHOP.basketNow) { location.href = SHOP.basketUrl; return; }
     // Shop leitet evtl. selbst weiter (z. B. Microsoft "Jetzt kaufen") – kurz abwarten
     // (nur echte Seitenwechsel zählen – Otto hängt z. B. nur „#oc-sheet…“ für die Hinzugefügt-Ebene an)
     const moved = await waitFor(() => noHashUrl(location.href) !== noHashUrl(before), 4000);
