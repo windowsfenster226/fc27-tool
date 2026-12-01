@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Shop QuickBuy
 // @namespace    snkrsxlove.shop.quickbuy
-// @version      3.36.0
+// @version      3.36.1
 // @description  Otto, MediaMarkt, Saturn, Microsoft, PlayStation, Amazon, FNAC Pro, Alternate, Cyberport, NBB, Galaxus, Proshop, Euronics, expert, Müller, Smyths, Kaufland, Lidl, GameStop, Zalando, Nike, Snipes, Solebox & Shopify – überwacht Artikel, lädt bei "ausverkauft" neu, legt bei Verfügbarkeit in den Warenkorb, geht zur Kasse und startet bei OOS im Warenkorb/an der Kasse neu.
 // @match        https://www.otto.de/*
 // @match        https://www.mediamarkt.de/*
@@ -90,6 +90,10 @@
   const SHOPS = {
     otto: {
       name: 'OTTO',
+      // Kaufknopf (live 01.12.: PS5 Digital Slim – Knopf sichtbar, Tool fand ihn nicht, weil Varianten-Links mit Bild im
+      // Kaufkasten ihn wie eine fremde Produktkachel aussehen ließen). Otto-Kaufknopf trägt data-qa="addToBasket".
+      buySelector: 'oc-button-v1[data-qa="addToBasket"], button[data-qa="addToBasket"]',
+      buyFilter: (el) => !el.closest('[class*="reco" i], [class*="slider" i], [class*="carousel" i], [class*="tile" i]'),
       declineWarranty: true,   // Garantie-Angebot nach "In den Warenkorb" ablehnen
       cartUncheck: /garantie|versicherung|schutz|absicherung|service|aufbau|montage|einrichtung/i,
       defaultPay: 'prepay',
