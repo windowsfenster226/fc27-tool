@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Shop QuickBuy
 // @namespace    snkrsxlove.shop.quickbuy
-// @version      3.35.0
+// @version      3.36.0
 // @description  Otto, MediaMarkt, Saturn, Microsoft, PlayStation, Amazon, FNAC Pro, Alternate, Cyberport, NBB, Galaxus, Proshop, Euronics, expert, Müller, Smyths, Kaufland, Lidl, GameStop, Zalando, Nike, Snipes, Solebox & Shopify – überwacht Artikel, lädt bei "ausverkauft" neu, legt bei Verfügbarkeit in den Warenkorb, geht zur Kasse und startet bei OOS im Warenkorb/an der Kasse neu.
 // @match        https://www.otto.de/*
 // @match        https://www.mediamarkt.de/*
@@ -82,13 +82,6 @@
   'use strict';
 
   function stripUrl(u) { return (u || '').split('#')[0].split('?')[0]; }
-  // Günstigstes Angebot des Shops selbst aus der Angebotsliste („weitere Angebote“) → URL der Produktseite mit diesem Angebot
-  function ownOfferOf(sh, offersHtml, productUrl) {
-    if (!sh || !sh.offersParse) return null;
-    let offs = []; try { offs = sh.offersParse(offersHtml); } catch (e) {}
-    const own = offs.filter((o) => o.variation && sh.ownSeller.test(o.seller)).sort((a, b) => (a.price || 9e9) - (b.price || 9e9))[0];
-    return own ? { url: stripUrl(productUrl) + '?variationId=' + encodeURIComponent(own.variation), price: own.price, n: offs.length } : null;
-  }
 
   /* ================================================================== *
    *  SHOP-KONFIGURATION – hier werden weitere Shops ergänzt
@@ -97,10 +90,7 @@
   const SHOPS = {
     otto: {
       name: 'OTTO',
-      declineWarranty: true,   // Garantie-Angebot nach "In den Warenkorb" ablehnen (live 30.11.: Ebene „Mehr Sicherheit für dich“ → „Ohne fortfahren“)
-      basketNow: true,         // nach „Dein Artikel wurde hinzugefügt!“ sofort zum Warenkorb (Otto wechselt die Seite nicht selbst)
-      // schneller Weg zur Garantie-Ebene: direkt den Knopf „Ohne fortfahren“ suchen statt die ganze Seite zu durchsuchen
-      warrantyFast: { tags: 'oc-button-v1, button', text: /^ohne\s+(garantie\s+)?fortfahren$/i },
+      declineWarranty: true,   // Garantie-Angebot nach "In den Warenkorb" ablehnen
       cartUncheck: /garantie|versicherung|schutz|absicherung|service|aufbau|montage|einrichtung/i,
       defaultPay: 'prepay',
       host: /(^|\.)otto\.de$/,
@@ -127,38 +117,8 @@
       // Lagerstatus im Hintergrund (live geprüft 24.11.2026): ausverkauft = „leider ausverkauft“, Button disabled, AvailabilityMin 0.0;
       // lieferbar = JSON-LD InStock bzw. AvailabilityMin > 0. Unklar → Seite neu laden.
       bgCheck: true,
-      // Marktplatz (live geprüft 30.11.2026): Das Hauptangebot kann von einem Fremdhändler kommen („Verkäufer: JR-Commerce“,
-      // Xbox Series S für 772,45 €), dazu „3 weitere Angebote ab 789,00 €“. OTTO selbst = kein Fremd-Verkäufer angegeben.
-      // Verkäufer im Kaufkasten (live 30.11.): .retailer__info – OTTO selbst = nur Logo <oc-logo-v1 logo="otto">, Fremdhändler = Name als Link.
-      // (Achtung: „Verkäufer: OTTO“ steht auch in jeder Kundenbewertung – darum nur den Kaufkasten lesen.)
-      sellerOf: () => {
-        const r = document.querySelector('.retailer__info'); if (!r) return null;
-        if (r.querySelector('oc-logo-v1[logo="otto"]')) return 'OTTO';
-        return norm(r.textContent.replace(/verkäufer:/i, '')).slice(0, 40) || null;
-      },
-      ownSeller: /^otto\b/i,
-      // „X weitere Angebote ab …“ (live geprüft 30.11.2026): Liste kommt aus /dcs/offers-page-frame/<Produkt>?variationId=…,
-      // je Angebot eine Zeile .js_of_offers-row mit Verkäufer, Preis und eigener variationId. Die Produktseite mit
-      // ?variationId=<Angebot> zeigt genau dieses Angebot als Hauptangebot → normaler Kaufablauf.
-      offersUrl: (html) => { const m = String(html || '').match(/data-offers-base-url="([^"]+)"/); return m && /weitere\s+Angebote/i.test(html) ? 'https://www.otto.de' + m[1].replace(/&amp;/g, '&') : ''; },
-      offersParse: (html) => {
-        const d = new DOMParser().parseFromString(String(html || ''), 'text/html');
-        const eur = (t) => { const m = String(t || '').match(/(\d{1,3}(?:\.\d{3})*,\d{2})/); return m ? parseFloat(m[1].replace(/\./g, '').replace(',', '.')) : 0; };
-        return [...d.querySelectorAll('.js_of_offers-row')].map((r) => ({
-          seller: r.querySelector('oc-logo-v1[logo="otto"]') ? 'OTTO' : norm((r.querySelector('.of_offers-seller__retailer-name') || {}).textContent || ''),
-          price: eur((r.querySelector('.of_offers-price__price') || {}).textContent),
-          variation: ((r.querySelector('[data-variation-id]') || { getAttribute: () => '' }).getAttribute('data-variation-id')) || '',
-        }));
-      },
-      bgParse: (html, get = (k) => S.get(k)) => {
+      bgParse: (html) => {
         if (/leider\s+ausverkauft/i.test(html) || /<oc-button-v1[^>]*\bdisabled\b[^>]*>\s*In den Warenkorb/i.test(html)) return 'out';
-        if (get('onlyOwn')) {
-          const ri = html.match(/class="retailer__info[^"]*"[\s\S]{0,1500}?<\/oc-interactive-overlay-v2>/);
-          if (ri && !/logo="otto"/.test(ri[0])) {
-            const name = ri[0].replace(/^[^>]*>/, '').replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]+>/g, ' ').replace(/verkäufer:/i, '').replace(/\s+/g, ' ').trim();
-            if (name && !/^otto\b/i.test(name)) return 'out';   // Fremdhändler im Hauptangebot → nicht kaufen
-          }
-        }
         const am = html.match(/product_AvailabilityMin\\?"\s*:\s*\\?"([\d.]+)/);
         if (am) return parseFloat(am[1]) > 0 ? 'in' : 'out';
         return null;
@@ -248,7 +208,6 @@
       payConfirmSelector: '[data-test="start-select-payment"]',   // Zahlungsfenster auf der Übersicht: „Zahlungsmethode auswählen“
       // Live gemessen: Übersicht direkt aufrufen ~2,5 s statt Warenkorb → Versand → Übersicht (~6–10 s inkl. Wartezeiten)
       directSummary: () => `${location.origin}/de/checkout/summary`,
-      directCheckout: () => `${location.origin}/de/checkout/summary`,   // direkt nach dem Hinzufügen, ohne Warenkorb-Seite
       // Übersicht (gesehen): Button aria-label "Bezahlmethode ändern" – daneben steht die gewählte Zahlungsart
       summaryPay: {
         change: () => deepAll().find((e) => e.tagName === 'BUTTON' && /bezahlmethode\s+ändern/i.test(e.getAttribute('aria-label') || '') && visible(e)),
@@ -269,7 +228,6 @@
       dismiss: [/^nein,?\s+danke$/i, /ohne\s+(versicherung|schutz|garantie)/i, /^weiter\s+ohne/i],
       // Fenster "Sichere dein Gerät ab" (gesehen): immer "Ich verzichte auf den zusätzlichen Schutz" → "Weiter"
       declineWarranty: true,
-      warrantyFast: { tags: 'label, button, span, p', text: /^ich\s+verzichte/i, next: /^(weiter|fortfahren|übernehmen)$/i },
       // Im Warenkorb nie bezahlte Zusatzleistungen angehakt lassen
       cartUncheck: /plusgarantie|geräteschutz|garantie|versicherung|ersteinrichtung|einrichtung|aufbau|hausbesuch|service/i,
     },
@@ -384,12 +342,9 @@
     failText: /ein\s+problem\s+ist\s+aufgetreten|nicht\s+mehr\s+über\s+den\s+von\s+(dir|ihnen)\s+gewählten\s+anbieter\s+erhältlich|there\s+was\s+a\s+problem|no\s+longer\s+available\s+from\s+the\s+seller|un\s+problème\s+est\s+survenu|n['’]est\s+plus\s+disponible\s+auprès\s+du\s+vendeur/i,
     ownSeller: /^amazon(?!\s*(?:seconde|retourenkauf|warehouse|resale|renewed))/i,   // gebrauchte Amazon-Ware zählt nicht
     declineWarranty: true,    // „Schutzplan hinzufügen?“ → „Nein, danke“
-    warrantyFast: { sel: ['#attachSiNoCoverage', '#siNoCoverage-announce', '#attachSiNoCoverage-announce'], tags: 'button, span.a-button-text, input[type="submit"]', text: /^nein,?\s+danke$/i },
     cartCount: () => { const e = document.querySelector('#nav-cart-count'); const n = e && parseInt(e.innerText, 10); return Number.isFinite(n) ? n : null; },
     basketUrl: 'https://www.amazon.de/gp/cart/view.html',
     basketRedirect: (p) => /\/cart\/smart-wagon|\/cart\/add-to-cart|\/gp\/huc\//i.test(p),   // Zwischenseite nach dem Hinzufügen
-    // direkt nach dem Hinzufügen zur Kasse (gleiche Adresse wie „Zur Kasse“ im Warenkorb, NICHT „Jetzt kaufen“)
-    directCheckout: () => 'https://www.amazon.de/checkout/entry/cart?proceedToRetailCheckout=Proceed+to+checkout',
     isBasket: (p) => /^\/gp\/cart\/view|^\/cart\/?$|\/cart\/smart-wagon|\/gp\/huc\//i.test(p),
     isCheckout: (p) => /^\/checkout\/|\/gp\/buy\//i.test(p),
     cartReady: () => !!document.querySelector('#sc-active-cart'),
@@ -1529,32 +1484,6 @@
     return n;
   }
   async function declineWarranty(doneFn) {
-    // Schneller Weg (OTTO, MediaMarkt/Saturn, Amazon): gezielt nach dem Ablehnen-Knopf suchen, alle 80 ms,
-    // statt die ganze Seite zu durchsuchen. Findet er nichts, übernimmt danach die allgemeine Suche (dismiss).
-    const wf = SHOP.warrantyFast;
-    if (wf) {
-      let doneAt = 0;
-      const find = () => {
-        for (const sel of wf.sel || []) { const e = document.querySelector(sel); if (e && e.getClientRects().length) return e; }
-        return [...document.querySelectorAll(wf.tags)].find((e) => !e.closest('#qb-panel') && e.getClientRects().length && wf.text.test(norm(e.textContent || e.value || '')));
-      };
-      const e = await waitFor(() => {
-        const f = find(); if (f) return f;
-        if (doneFn && doneFn()) { if (!doneAt) doneAt = Date.now(); else if (Date.now() - doneAt > 1500) return 'none'; }
-        return null;
-      }, 3500, 80);
-      if (e === 'none') return false;
-      if (e) {
-      clickEl(e.closest('label') || e);
-      if (wf.next) {
-        const n = await waitFor(() => [...document.querySelectorAll('button')].find((b) => !b.closest('#qb-panel') && wf.next.test(norm(b.textContent)) && b.getClientRects().length && !isDisabled(b)), 1500, 60);
-        if (n) clickEl(n);
-      }
-      log(`Garantie abgelehnt („${norm(e.textContent || e.value || '').slice(0, 45)}“)`, 'info');
-      return true;
-      }
-      // nichts gefunden → allgemeine Suche unten als Rückfall
-    }
     const BAD = /mit\s+garantie|plusgarantie|\+\s*\d|\d+,\d{2}\s*€|hinzufügen/i;
     let doneAt = 0;
     const opt = await waitFor(() => {
@@ -1658,23 +1587,7 @@
 
     if (SHOP.sellerOf && S.get('onlyOwn')) {
       const seller = SHOP.sellerOf();
-      if (seller && !SHOP.ownSeller.test(seller)) {
-        // OTTO: eigenes Angebot unter „weitere Angebote“? → Produktseite mit genau diesem Angebot öffnen
-        if (SHOP.offersParse) {
-          try {
-            const el = document.querySelector('[data-offers-base-url]');
-            if (el) {
-              const oh = await (await fetch(el.getAttribute('data-offers-base-url'), { credentials: 'include' })).text();
-              const own = ownOfferOf(SHOP, oh, location.href);
-              if (own && !location.href.includes(own.url.split('?')[1])) {
-                log(`Hauptangebot von „${seller}“ – ${SHOP.name}-Angebot unter „weitere Angebote“${own.price ? ` (${fmtEur(own.price)} €)` : ''} → wechsle dorthin`, 'ok');
-                location.href = own.url; return;
-              }
-            }
-          } catch (e) {}
-        }
-        return scheduleReload(`Marktplatz-Händler „${seller}“ – übersprungen`);
-      }
+      if (seller && !SHOP.ownSeller.test(seller)) return scheduleReload(`Marktplatz-Händler „${seller}“ – übersprungen`);
       if (!seller && SHOP.sellerRequired) return scheduleReload('Verkäufer nicht erkennbar – sicherheitshalber übersprungen');
     }
 
@@ -1744,7 +1657,7 @@
       const c = cartCountAny();
       return (countBefore !== null && c !== null && c > countBefore) || ADDED_RE.test(document.body.innerText || '');
     };
-    await sleep(SHOP.warrantyFast ? 100 : SHOP.declineWarranty ? 700 : 1500);
+    await sleep(SHOP.declineWarranty ? 700 : 1500);
     if (SHOP.declineWarranty) await declineWarranty(addConfirmed);
     // Warten, bis der Shop das Hinzufügen bestätigt (Zähler steigt oder Meldung) – sonst ist der Warenkorb evtl. noch leer
     if (!SHOP.psFlow) {
@@ -1753,7 +1666,7 @@
         if (countBefore !== null && c !== null && c > countBefore) return `Zähler ${countBefore} → ${c}`;
         if (ADDED_RE.test(document.body.innerText || '')) return 'Bestätigung angezeigt';
         return null;
-      }, 10000, SHOP.basketNow ? 100 : 150);
+      }, 10000, 300);
       let ok2 = ok;
       // MediaMarkt/Saturn (live gesehen): solange die Seite noch nachlädt, verpufft der Klick → einmal erneut klicken.
       // Eine doppelte Menge wird im Warenkorb automatisch auf 1 korrigiert.
@@ -1776,14 +1689,6 @@
     if (SHOP.dismiss) {
       const d = findClickable(SHOP.dismiss);
       if (d) { clickEl(d); log('Zusatzangebot abgelehnt'); await sleep(800); }
-    }
-    // Direkt zur Kasse, ohne die Warenkorb-Seite (Wunsch 30.11.: andere Artikel im Warenkorb werden in Kauf genommen).
-    // Leitet der Shop zurück zum Warenkorb oder auf eine fremde Seite, läuft der normale Weg über den Warenkorb weiter.
-    if (SHOP.directCheckout && G.get('directCo', true) && !S.get('skipDirect') && !SHOP.stopAfterAdd && !SHOP.psFlow) {
-      setInCart(true);
-      S.set('stage', 'checkout'); S.set('payOk', false); S.set('directAt', Date.now()); tMark('zur Kasse');
-      log('Im Warenkorb → direkt zur Kasse (Warenkorb-Seite übersprungen)', 'buy');
-      location.href = SHOP.directCheckout(); return;
     }
     if (SHOP.psFlow) {
       S.set('stage', 'ps-cart'); S.set('psSince', Date.now());
@@ -1808,7 +1713,6 @@
       return stop('Im Einkaufswagen – bitte jetzt selbst zur Kasse gehen');
     }
 
-    if (SHOP.basketNow) { location.href = SHOP.basketUrl; return; }
     // Shop leitet evtl. selbst weiter (z. B. Microsoft "Jetzt kaufen") – kurz abwarten
     // (nur echte Seitenwechsel zählen – Otto hängt z. B. nur „#oc-sheet…“ für die Hinzugefügt-Ebene an)
     const moved = await waitFor(() => noHashUrl(location.href) !== noHashUrl(before), 4000);
@@ -2662,11 +2566,6 @@
       if (stage === 'checkout') { log(`Shop hat von der Kasse zurück zum Warenkorb geleitet (${path})`, 'warn'); S.set('skipDirect', true); }
       return runBasket();
     }
-    // Direktsprung zur Kasse ist auf einer fremden Seite gelandet → normaler Weg über den Warenkorb
-    if (stage === 'checkout' && !SHOP.isCheckout(path) && Date.now() - (S.get('directAt') || 0) < 30000) {
-      log(`Direktsprung zur Kasse landete auf ${path} → über den Warenkorb`, 'warn');
-      S.set('skipDirect', true); S.set('directAt', 0); location.href = SHOP.basketUrl; return;
-    }
     if (SHOP.isCheckout(path) || stage === 'checkout') return runCheckout();
     // Nach dem Sony-Login auf einer anderen Seite gelandet → zurück zum Produkt
     if (SHOP.needLogin && S.get('loginWait')) {
@@ -3395,19 +3294,6 @@
       return { st: 'err', why: 'Weiterleitung', to: SHOPS[id].productUrl && SHOPS[id].productUrl.test(to) ? to : '' };
     }
     let v = null; try { v = parseStock(SHOPS[id], html, (k) => gv(id, k)); } catch (e) {}
-    // Hauptangebot von einem Fremdhändler, das Shop-eigene Angebot steckt aber unter „weitere Angebote“ (OTTO, live 30.11.)
-    if (v === 'out' && SHOPS[id].offersUrl && gv(id, 'onlyOwn', true)) {
-      const ou = SHOPS[id].offersUrl(html);
-      if (ou) {
-        const or = await gmFetch(ou, anon);
-        const own = or && or.status === 200 ? ownOfferOf(SHOPS[id], String(or.responseText || ''), url) : null;
-        if (own) {
-          const ar = await gmFetch(own.url, anon); const ah = ar && ar.status === 200 ? String(ar.responseText || '') : '';
-          let v2 = null; try { v2 = ah ? parseStock(SHOPS[id], ah, (k) => gv(id, k)) : null; } catch (e) {}
-          if (v2 === 'in') return { st: 'in', html: ah, alt: own.url };
-        }
-      }
-    }
     if (v) catLearn(id, url, html);
     return v ? { st: v, html } : { st: 'err', why: 'Lagerstatus nicht lesbar' };
   }
@@ -3419,8 +3305,7 @@
     pushLog(id, msg, type);
     // Treffer-Tab in den Vordergrund: Im Hintergrund baut z. B. der MediaMarkt/Saturn-Warenkorb seine Seite nicht fertig
     // (live 26.11.: „Warenkorb lädt nicht“) → Kauf scheitert. Darum standardmäßig aktiver Tab.
-    const ah = gv(id, 'altHit', null); const base = ah && ah.i === i && Date.now() - ah.at < 120000 ? ah.url : it.url;   // OTTO: Angebot aus „weitere Angebote“
-    const tu = SHOPS[id].noCache ? bust(base) : base;       // MediaMarkt/Saturn: frische Seite statt Cloudflare-Cache
+    const tu = SHOPS[id].noCache ? bust(it.url) : it.url;       // MediaMarkt/Saturn: frische Seite statt Cloudflare-Cache
     if (focus && G.get('hitFocus', true)) { openTab(tu, true); return; }
     const open = () => { if (!ownerFresh(id)) openTab(tu); };
     if (Date.now() - (gv(id, 'parkBeat', 0) || 0) < 6000) later(1500, open); else open();
@@ -3506,8 +3391,7 @@
           pushLog(id, `${tag} Abruf meldet verfügbar, Shop-Seite zuletzt ${fh.n}× nicht kaufbar → nächste Kontrolle später`, 'oos'); return;
         } }
       noteRestock(id, it.url, bp, null, false);
-      sv(id, 'altHit', r.alt ? { i, url: r.alt, at: Date.now() } : null);
-      return centralHit(id, i, `${tag} Prüf-Zentrum: verfügbar!${r.alt ? ` (${SHOPS[id].name}-Angebot unter „weitere Angebote“)` : ''} → Shop-Tab legt in den Warenkorb`, 'ok');
+      return centralHit(id, i, `${tag} Prüf-Zentrum: verfügbar! → Shop-Tab legt in den Warenkorb`, 'ok');
     }
     // HTTP 429 = „zu viele Anfragen“: kein Tab öffnen, sondern Pause (gilt für MediaMarkt+Saturn gemeinsam) + Captcha-Bremse
     if (r.st === 'block' && /429/.test(r.why || '')) {
