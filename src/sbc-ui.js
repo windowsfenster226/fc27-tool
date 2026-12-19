@@ -213,7 +213,7 @@
     NETHOOKS.push((url, method, status) => {
       if (method === 'GET' || !(status >= 200 && status < 300)) return;
       // Einreichen (nicht das Speichern der Aufstellung) -> Verein neu laden
-      if (/\/sbs\/challenge\/\d+(\/submit)?(\?|$)/.test(url) || /\/sbs\/.*submit/i.test(url)) { club = null; try { if (typeof lastSol !== 'undefined') lastSol = null; } catch (e) { /* */ } }
+      if (/\/sbs\/challenge\/\d+(\/submit)?(\?|$)/.test(url) || /\/sbs\/.*submit/i.test(url)) { if (!(settings.sbcSeries && settings.sbcSeries.on)) club = null; try { if (typeof lastSol !== 'undefined') lastSol = null; } catch (e) { /* */ } }
     });
     // zusätzlich EAs eigene Einreichen-Funktion beobachten (falls die Adresse anders aussieht)
     setInterval(() => {
@@ -222,7 +222,7 @@
       for (const fn of ['submitChallenge', 'submitOneClickChallenge']) {
         const f = S[fn];
         if (typeof f !== 'function' || f.__fcpt) continue;
-        const g = function () { const r = f.apply(this, arguments); setTimeout(() => { club = null; }, 1500); return r; };
+        const g = function () { const r = f.apply(this, arguments); setTimeout(() => { if (!(settings.sbcSeries && settings.sbcSeries.on)) club = null; }, 1500); return r; };
         g.__fcpt = true; S[fn] = g;
       }
     }, 3000);
@@ -591,6 +591,12 @@
       #fcpt-sbc tr.locked td{opacity:.45;text-decoration:line-through}
       #fcpt-sbc .lockrow{display:flex;align-items:center;gap:8px;font-size:13px}
       #fcpt-sbc .lockrow button{margin-left:auto}
+      #fcpt-sbc .ser-c{font-size:13px;color:var(--ink2)}#fcpt-sbc .ser-c b{color:var(--gold);font-size:18px}
+      #fcpt-sbc .ser-c i{display:block;height:6px;border-radius:3px;background:var(--bg3);margin-top:6px;overflow:hidden}#fcpt-sbc .ser-c i u{display:block;height:100%;background:linear-gradient(90deg,#b8860b,#f0bf2e)}
+      #fcpt-sbcgo{position:fixed;right:16px;bottom:140px;z-index:100001;display:none;background:linear-gradient(180deg,#ffd75e,#e0a800);color:#141006;border:0;border-radius:999px;padding:12px 20px;font:800 15px system-ui,-apple-system,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.5);cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+      #fcpt-sbcgo.show{display:block}#fcpt-sbcgo:disabled{opacity:.7}#fcpt-sbcgo small{font-weight:700;opacity:.8}
+      #fcpt-sbcgo.err{background:linear-gradient(180deg,#ff8a8a,#d33);color:#fff}
+      html.fcpt-btnsm #fcpt-sbcgo{padding:8px 14px;font-size:13px}
     `);
 
     const sbcBtn = document.createElement('button');
@@ -615,13 +621,20 @@
           <div class="opt"><span>Max. Rating pro Spieler<small>0 = keine Grenze · schützt deine Top-Spieler</small></span><input type="number" min="0" max="99" data-n="sbcMaxRating"></div>
           <div class="opt"><span>Rechenzeit (Sekunden)<small>Länger = oft günstigere Lösung</small></span><input type="number" min="1" max="30" data-n="sbcTime"></div>
         </div>
+        <div class="grp ser"><h4>🔁 Serien-Modus (viele SBCs hintereinander)</h4>
+          <div class="opt"><span>Serien-Modus an<small>Gelber Knopf „⚡ Nächste SBC“: ein Tipp = lösen, einsetzen und Einreichen antippen. Die nächste Aufgabe wird automatisch vorbereitet</small></span><input type="checkbox" class="fcpt-sw" data-ser="on"></div>
+          <div class="opt"><span>Ziel (Anzahl SBCs)</span><input type="number" min="1" max="999" data-ser="target"></div>
+          <div class="opt"><span>„Einreichen“ gleich mit antippen<small>Aus = nur einsetzen, Einreichen tippst du selbst</small></span><input type="checkbox" class="fcpt-sw" data-ser="submit"></div>
+          <div class="ser-c" data-el="sercount"></div>
+          <div class="btns"><button class="btn" data-a="serreset">Zähler auf 0</button></div>
+        </div>
         <div class="grp" data-el="lockgrp"><h4>Gesperrte Spieler</h4><div data-el="locks"></div></div>
         <div class="btns"><button class="btn pri" data-a="solve">Verein laden &amp; lösen</button><button class="btn" data-a="group" title="Alle offenen Aufgaben dieser SBC-Gruppe planen – ohne doppelte Spieler">🧩 Ganze Gruppe</button></div>
         <div data-el="group"></div>
         <div class="st" data-el="status"></div>
         <div data-el="result"></div>
         <div class="btns"><button class="btn" data-a="reload">↻ Verein neu laden</button><button class="btn" data-a="diag">Diagnose kopieren</button></div>
-        <div class="note">Der Solver setzt die Spieler nur ein – einreichen musst du selbst. Prüfe die Aufstellung vor dem Einreichen.</div>
+        <div class="note">Der Solver setzt die Spieler nur ein – einreichen musst du selbst (im Serien-Modus tippt dein Tipp auf „⚡ Nächste SBC“ EAs „Einreichen“ für dich an). Nichts läuft ohne deinen Tipp.</div>
       </div>`;
     document.body.appendChild(pane);
     const el = (n) => pane.querySelector(`[data-el="${n}"]`);
@@ -1045,6 +1058,93 @@
       ta.remove();
     }
 
+    // ---------- Serien-Modus: viele SBCs hintereinander – jede Abgabe löst DEIN Tipp aus ----------
+    if (!settings.sbcSeries || typeof settings.sbcSeries !== 'object') settings.sbcSeries = { on: false, target: 100, done: 0, submit: true };
+    const SER = settings.sbcSeries;
+    const goBtn = document.createElement('button');
+    goBtn.id = 'fcpt-sbcgo';
+    document.body.appendChild(goBtn);
+    let serBusy = false, serMsg = '', serErr = false, serPrepId = null, lastCount = 0;
+    function drawSer() {
+      pane.querySelectorAll('[data-ser]').forEach((i) => { const k = i.dataset.ser; if (i.type === 'checkbox') i.checked = !!SER[k]; else if (document.activeElement !== i) i.value = SER[k]; });
+      const c = el('sercount');
+      if (c) c.innerHTML = `<b>${SER.done}</b> / ${SER.target} SBCs eingereicht${serMsg ? ` · ${esc(serMsg)}` : ''}<i><u style="width:${Math.min(100, (SER.done / Math.max(1, SER.target)) * 100)}%"></u></i>`;
+      goBtn.className = (goBtn.classList.contains('show') ? 'show ' : '') + (serErr ? 'err' : '');
+      goBtn.disabled = serBusy;
+      goBtn.innerHTML = serBusy ? `⏳ ${esc(serMsg || 'Arbeite …')}` : serErr ? `⚠ ${esc(serMsg)} <small>(Tipp = nochmal)</small>` : `⚡ Nächste SBC <small>${SER.done}/${SER.target}${lastSol && info && lastSol.challengeId === info.id && lastSol.feasible ? ' · bereit' : ''}</small>`;
+    }
+    pane.addEventListener('change', (e) => {
+      const t = e.target; if (!t.dataset || !t.dataset.ser) return;
+      e.stopPropagation();
+      const k = t.dataset.ser;
+      if (t.type === 'checkbox') SER[k] = t.checked; else SER[k] = Math.max(1, Math.min(999, parseInt(t.value, 10) || 100));
+      if (k === 'on' && SER.on) { serErr = false; serMsg = ''; if (settings.sbcConcepts) showToast('Hinweis: Serien-Modus nimmt nur Karten aus deinem Verein – Konzept-Spieler werden übersprungen'); }
+      saveSettings(); drawSer();
+    });
+    // EAs „Einreichen“-Knopf finden (nicht in unseren Fenstern), sichtbar und freigegeben
+    function findSubmit() {
+      const cand = [...document.querySelectorAll('button, .btn-standard, [role="button"]')].filter((b) => !b.closest('#fcpt-sbc,#fcpt-panel,#fcpt-sbcgo,#fcpt-snipebtn'));
+      return cand.find((b) => /^(einreichen|abgeben|absenden|submit)$/i.test((b.textContent || '').replace(/\s+/g, ' ').trim()) && b.offsetParent !== null && !b.disabled && !b.classList.contains('disabled')) || null;
+    }
+    async function waitSubmit(ms) { const t0 = Date.now(); while (Date.now() - t0 < ms) { const b = findSubmit(); if (b) return b; await sleep(300); } return null; }
+    const serFail = (m) => { serErr = true; serMsg = m; drawSer(); showToast('🔁 ' + m, true); };
+    async function seriesGo(retry) {
+      if (serBusy) return;
+      serBusy = true; serErr = false; serMsg = 'Löse …'; drawSer();
+      try {
+        refreshInfo();
+        if (!info || info.id == null || !info.decoded) { serFail('Öffne zuerst die SBC-Aufgabe in der Web App'); return; }
+        if (!lastSol || lastSol.challengeId !== info.id || !lastSol.feasible) await runSolve(false);
+        if (!lastSol || lastSol.challengeId !== info.id) { serFail('Lösen fehlgeschlagen – Aufgabe neu öffnen'); return; }
+        if (!lastSol.feasible) { serFail('Keine passende Lösung mehr im Verein – Futter aufgebraucht?'); return; }
+        if (lastSol.players.some((p) => p && p.concept)) { serFail('Lösung bräuchte Konzept-Spieler (müssten gekauft werden) – „Konzept-Spieler nutzen“ ausschalten'); return; }
+        if (lastSol.players.some((p) => p && lockedIds().has(p.id))) { lastSol = null; serFail('Lösung enthielt gesperrte Spieler – nochmal tippen'); return; }
+        serMsg = 'Setze ein …'; drawSer();
+        const used = lastSol.players.filter(Boolean).map((p) => p.id);
+        try { await apply(info, lastSol); } catch (e) {
+          if (/Code 404|Code 409/.test(e.message) && !retry) { club = null; lastSol = null; serBusy = false; return seriesGo(true); }
+          throw e;
+        }
+        clubConsumed(used);
+        if (!SER.submit) { serMsg = ''; showToast('✓ Eingesetzt – jetzt „Einreichen“ antippen'); return; }
+        serMsg = 'Warte auf „Einreichen“ …'; drawSer();
+        const b = await waitSubmit(6000);
+        if (!b) { serMsg = ''; showToast('✓ Eingesetzt – „Einreichen“ nicht gefunden, bitte selbst antippen'); return; }
+        b.click();
+        serMsg = ''; showToast('📨 Eingereicht – ggf. EAs Bestätigung/Belohnung antippen, dann die nächste Aufgabe öffnen');
+      } catch (e) {
+        serFail('Fehler: ' + e.message);
+        log('SBC-Serie', e);
+      } finally { serBusy = false; drawSer(); }
+    }
+    goBtn.addEventListener('click', (e) => { e.stopPropagation(); seriesGo(false); });
+    // erfolgreiche Abgabe zählen
+    NETHOOKS.push((url, method, status) => {
+      if (!SER.on || method === 'GET' || !(status >= 200 && status < 300)) return;
+      if (!(/\/sbs\/challenge\/\d+\/submit/i.test(url) || /\/sbs\/.*submit/i.test(url))) return;
+      if (Date.now() - lastCount < 2500) return;
+      lastCount = Date.now();
+      SER.done++; saveSettings();
+      lastSol = null; serPrepId = null;
+      if (SER.done >= SER.target) { SER.on = false; saveSettings(); showToast(`🏁 Ziel erreicht: ${SER.done} SBCs eingereicht!`); }
+      else showToast(`✓ SBC ${SER.done}/${SER.target} eingereicht`);
+      drawSer();
+    });
+    // Knopf zeigen + nächste Aufgabe im Hintergrund vorbereiten (nur rechnen, nichts einsetzen)
+    setInterval(() => {
+      const show = SER.on && sbcBtn.classList.contains('show') && CAP.currentId != null;
+      goBtn.classList.toggle('show', show);
+      if (show && !serBusy && serPrepId !== CAP.currentId) {
+        serPrepId = CAP.currentId;
+        setTimeout(async () => {
+          if (serBusy) return;
+          try { refreshInfo(); if (info && info.decoded && (!lastSol || lastSol.challengeId !== info.id)) { serBusy = true; serMsg = 'Bereite vor …'; drawSer(); await runSolve(false); } } catch (e) { /* */ } finally { serBusy = false; serMsg = ''; serErr = !!(lastSol && info && lastSol.challengeId === info.id && !lastSol.feasible); if (serErr) serMsg = 'Keine passende Lösung im Verein'; drawSer(); }
+        }, 600);
+      }
+      if (show) drawSer();
+    }, 1500);
+    drawSer();
+
     pane.addEventListener('click', (e) => {
       const a = e.target.closest && e.target.closest('[data-a]');
       if (!a) return;
@@ -1056,6 +1156,7 @@
       if (act === 'reload') { club = null; runSolve(true); }
       if (act === 'apply') runApply();
       if (act === 'diag') diagnose();
+      if (act === 'serreset') { SER.done = 0; serErr = false; serMsg = ''; saveSettings(); drawSer(); }
       if (act === 'lock' && lastSol) {
         const p = lastSol.players[+a.dataset.i];
         if (p && !lockedIds().has(p.id)) { settings.sbcLocked.push({ id: p.id, name: p.name, rating: p.rating }); saveSettings(); }
